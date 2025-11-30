@@ -5,6 +5,11 @@ import json
 import os
 import pathlib
 import traceback
+import smtplib
+import glob
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email_validator import validate_email, EmailNotValidError
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -94,6 +99,10 @@ try:
         page_title=f"Prompt Forge {__version__}",
         layout="wide"
     )
+
+    # Initialize session state variables
+    if "admin_authenticated" not in st.session_state:
+        st.session_state.admin_authenticated = False
 
     # st.write("Secrets available:", list(st.secrets.keys()))
 
@@ -458,11 +467,11 @@ try:
             unsafe_allow_html=True,
         )
 
-        # Update tabs to include the "Documentation" tab and "Admin" tab
+        # Update tabs to include the "Documentation" tab, "Feedback" tab and "Admin" tab
         if show_admin_tab:
-            tab1, tab2, tab3, tab4, tab5 = st.tabs(["🎯 Single Prompt", "🌀 Batch Mode", "🛠️ Edit Lists", "📖 Documentation", "🔒 Admin"])
+            tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(["🎯 Single Prompt", "🌀 Batch Mode", "🛠️ Edit Lists", "📖 Documentation", "💬 Feedback", "🔒 Admin"])
         else:
-            tab1, tab2, tab3, tab4 = st.tabs(["🎯 Single Prompt", "🌀 Batch Mode", "🛠️ Edit Lists", "📖 Documentation"])
+            tab1, tab2, tab3, tab4, tab5 = st.tabs(["🎯 Single Prompt", "🌀 Batch Mode", "🛠️ Edit Lists", "📖 Documentation", "💬 Feedback"])
 
         #
         # === Tab 1: Single Prompt ===
@@ -905,15 +914,268 @@ try:
                 st.error("Error loading documentation:")
                 st.code(traceback.format_exc())
 
-        # === Tab 5: Admin ===
-        if show_admin_tab:
-            with tab5:
-                st.header("Banner Management")
-                st.markdown("This section allows the administrator to manage banner images.")
+        # === Tab 5: Feedback ===
+        with tab5:
+            st.header("Feedback & Suggestions")
+            st.markdown("We value your input! Please use this form to submit suggestions or report issues.")
 
-                # Initialize session state for admin authentication
-                if "admin_authenticated" not in st.session_state:
-                    st.session_state.admin_authenticated = False
+            # Helper function to send email
+            def send_email_notification(subject, message, to_email=None):
+                try:
+                    # Get email configuration from secrets
+                    admin_email = st.secrets.get("ADMIN_EMAIL", "")
+                    email_server = st.secrets.get("EMAIL_SERVER", "")
+                    email_port = st.secrets.get("EMAIL_PORT", 587)
+                    email_username = st.secrets.get("EMAIL_USERNAME", "")
+                    email_password = st.secrets.get("EMAIL_PASSWORD", "")
+
+                    # Create message
+                    msg = MIMEMultipart()
+                    msg['From'] = email_username
+                    msg['To'] = to_email if to_email else admin_email
+                    msg['Subject'] = subject
+
+                    # Add body to email
+                    msg.attach(MIMEText(message, 'plain'))
+
+                    # Connect to server and send email
+                    server = smtplib.SMTP(email_server, email_port)
+                    server.starttls()
+                    server.login(email_username, email_password)
+                    server.send_message(msg)
+                    server.quit()
+                    return True
+                except Exception as e:
+                    st.error(f"Failed to send email: {str(e)}")
+                    return False
+
+            # Helper function to save suggestion to file
+            def save_suggestion(subject, message, user_email=None, status="pending"):
+                try:
+                    # Create suggestions directory if it doesn't exist
+                    os.makedirs("suggestions", exist_ok=True)
+
+                    # Generate filename with timestamp
+                    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                    filename = f"Suggestion {timestamp}.txt"
+                    filepath = os.path.join("suggestions", filename)
+
+                    # Prepare content
+                    content = f"Subject: {subject}\n"
+                    content += f"Date: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    if user_email:
+                        content += f"User Email: {user_email}\n"
+                    content += f"Status: {status}\n"
+                    content += f"\n{message}\n"
+
+                    # Write to file
+                    with open(filepath, "w") as f:
+                        f.write(content)
+
+                    return True, filename
+                except Exception as e:
+                    st.error(f"Failed to save suggestion: {str(e)}")
+                    return False, None
+
+            # Feedback form
+            with st.form("feedback_form"):
+                subject = st.text_input("Subject", help="Enter a brief subject for your suggestion or feedback")
+                message = st.text_area("Your Suggestion", height=150, help="Please provide details about your suggestion or feedback")
+                user_email = st.text_input("Your Email (Optional)", help="If you'd like to be notified when your suggestion is implemented, please provide your email")
+
+                # Validate email if provided
+                email_valid = True
+                if user_email:
+                    try:
+                        valid = validate_email(user_email)
+                        user_email = valid.email
+                    except EmailNotValidError:
+                        email_valid = False
+
+                submitted = st.form_submit_button("Submit Feedback")
+
+                if submitted:
+                    if not subject or not message:
+                        st.error("Please provide both a subject and message for your feedback.")
+                    elif not email_valid:
+                        st.error("Please enter a valid email address or leave the field empty.")
+                    else:
+                        # Save suggestion to file
+                        save_success, filename = save_suggestion(subject, message, user_email)
+
+                        if save_success:
+                            # Send email notification to admin
+                            email_subject = f"New Suggestion: {subject}"
+                            email_body = f"A new suggestion has been submitted:\n\n"
+                            email_body += f"Subject: {subject}\n"
+                            if user_email:
+                                email_body += f"User Email: {user_email}\n"
+                            email_body += f"\n{message}\n\n"
+                            email_body += f"This suggestion has been saved as '{filename}'."
+
+                            email_sent = send_email_notification(email_subject, email_body)
+
+                            st.success("Thank you for your feedback! Your suggestion has been recorded.")
+                            if user_email:
+                                st.info("You will be notified by email when your suggestion is implemented.")
+                        else:
+                            st.error("There was an error saving your feedback. Please try again later.")
+
+        # === Tab 6: Admin ===
+        if show_admin_tab:
+            with tab6:
+                # Create tabs within the admin section
+                admin_tab1, admin_tab2 = st.tabs(["Banner Management", "Suggestion Management"])
+
+                with admin_tab1:
+                    st.header("Banner Management")
+                    st.markdown("This section allows the administrator to manage banner images.")
+
+                # Add suggestion management tab content
+                with admin_tab2:
+                    st.header("Suggestion Management")
+                    st.markdown("Review and manage user suggestions.")
+
+                    # Only show content if admin is authenticated
+                    if st.session_state.admin_authenticated:
+                        # Helper function to parse suggestion files
+                        def parse_suggestion_file(filepath):
+                            try:
+                                with open(filepath, 'r') as f:
+                                    content = f.read()
+
+                                # Parse the content
+                                lines = content.split('\n')
+                                suggestion = {}
+
+                                # Extract metadata
+                                for i, line in enumerate(lines):
+                                    if line.startswith('Subject:'):
+                                        suggestion['subject'] = line.replace('Subject:', '').strip()
+                                    elif line.startswith('Date:'):
+                                        suggestion['date'] = line.replace('Date:', '').strip()
+                                    elif line.startswith('User Email:'):
+                                        suggestion['email'] = line.replace('User Email:', '').strip()
+                                    elif line.startswith('Status:'):
+                                        suggestion['status'] = line.replace('Status:', '').strip()
+                                    elif line.strip() == '':
+                                        # Message starts after the first empty line
+                                        suggestion['message'] = '\n'.join(lines[i+1:])
+                                        break
+
+                                suggestion['filename'] = os.path.basename(filepath)
+                                return suggestion
+                            except Exception as e:
+                                st.error(f"Error parsing suggestion file {filepath}: {str(e)}")
+                                return None
+
+                        # Helper function to update suggestion status
+                        def update_suggestion_status(filepath, new_status):
+                            try:
+                                with open(filepath, 'r') as f:
+                                    lines = f.readlines()
+
+                                # Update status line
+                                for i, line in enumerate(lines):
+                                    if line.startswith('Status:'):
+                                        lines[i] = f'Status: {new_status}\n'
+                                        break
+
+                                # Write updated content back to file
+                                with open(filepath, 'w') as f:
+                                    f.writelines(lines)
+
+                                return True
+                            except Exception as e:
+                                st.error(f"Error updating suggestion status: {str(e)}")
+                                return False
+
+                        # Load all suggestion files
+                        suggestion_files = glob.glob(os.path.join('suggestions', '*.txt'))
+                        suggestions = []
+
+                        for filepath in suggestion_files:
+                            suggestion = parse_suggestion_file(filepath)
+                            if suggestion:
+                                suggestions.append(suggestion)
+
+                        # Sort suggestions by date (newest first)
+                        suggestions.sort(key=lambda x: x.get('date', ''), reverse=True)
+
+                        # Display suggestions
+                        if not suggestions:
+                            st.info("No suggestions found.")
+                        else:
+                            st.write(f"Found {len(suggestions)} suggestions:")
+
+                            # Filter options
+                            status_filter = st.selectbox(
+                                "Filter by status",
+                                ["All", "pending", "complete"],
+                                index=0
+                            )
+
+                            # Apply filter
+                            filtered_suggestions = suggestions
+                            if status_filter != "All":
+                                filtered_suggestions = [s for s in suggestions if s.get('status') == status_filter]
+
+                            # Display each suggestion
+                            for i, suggestion in enumerate(filtered_suggestions):
+                                with st.expander(f"{suggestion.get('subject', 'No Subject')} ({suggestion.get('date', 'No Date')})"):
+                                    st.write(f"**Subject:** {suggestion.get('subject', 'No Subject')}")
+                                    st.write(f"**Date:** {suggestion.get('date', 'No Date')}")
+                                    st.write(f"**Status:** {suggestion.get('status', 'pending')}")
+
+                                    if 'email' in suggestion:
+                                        st.write(f"**User Email:** {suggestion.get('email')}")
+
+                                    st.write("**Message:**")
+                                    st.text_area("", suggestion.get('message', ''), height=100, key=f"msg_{i}")
+
+                                    # Action buttons
+                                    col1, col2 = st.columns(2)
+
+                                    with col1:
+                                        if suggestion.get('status') != 'complete':
+                                            if st.button("Mark as Complete", key=f"complete_{i}"):
+                                                filepath = os.path.join('suggestions', suggestion.get('filename'))
+                                                success = update_suggestion_status(filepath, 'complete')
+
+                                                if success:
+                                                    # Send notification email if user provided email
+                                                    if 'email' in suggestion and suggestion['email']:
+                                                        email_subject = f"Your suggestion has been implemented: {suggestion.get('subject')}"
+                                                        email_body = f"Hello,\n\nYour suggestion has been implemented:\n\n"
+                                                        email_body += f"Subject: {suggestion.get('subject')}\n\n"
+                                                        email_body += f"Your original message:\n{suggestion.get('message')}\n\n"
+                                                        email_body += f"Thank you for your feedback!\n\nThe Prompt Forge Team"
+
+                                                        email_sent = send_email_notification(
+                                                            email_subject, 
+                                                            email_body, 
+                                                            suggestion['email']
+                                                        )
+
+                                                        if email_sent:
+                                                            st.success(f"Suggestion marked as complete and notification sent to {suggestion['email']}.")
+                                                        else:
+                                                            st.warning(f"Suggestion marked as complete but failed to send notification email.")
+                                                    else:
+                                                        st.success("Suggestion marked as complete.")
+
+                                                    # Refresh the page to show updated status
+                                                    st.rerun()
+
+                                    with col2:
+                                        if suggestion.get('status') == 'complete':
+                                            if st.button("Mark as Pending", key=f"pending_{i}"):
+                                                filepath = os.path.join('suggestions', suggestion.get('filename'))
+                                                success = update_suggestion_status(filepath, 'pending')
+
+                                                if success:
+                                                    st.success("Suggestion marked as pending.")
+                                                    st.rerun()
 
                 # Authentication form
                 if not st.session_state.admin_authenticated:
